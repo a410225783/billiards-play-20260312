@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>花式8球 · 规则版</title>
+  <style>
+    body{margin:0;background:radial-gradient(circle at 30% 10%,#1e293b,#0b1020 55%);color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto}
+    .wrap{max-width:1000px;margin:16px auto;padding:10px}
+    .title{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+    canvas{width:100%;max-width:980px;aspect-ratio:16/9;display:block;border:14px solid #4a2f1a;border-radius:14px;box-shadow:0 20px 40px rgba(0,0,0,.45)}
+    .hud{margin-top:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+    button{padding:8px 12px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer}
+    .muted{color:#94a3b8;font-size:13px}
+    .pill{padding:4px 8px;border:1px solid #334155;border-radius:999px;font-size:12px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">
+    <h2>🎱 花式8球（单人规则练习）</h2>
+    <div>
+      <span class="pill" id="groupPill">组别：未定组（Open）</span>
+      <span class="pill" id="turnPill">当前：你的回合</span>
+    </div>
+  </div>
+  <canvas id="cv" width="980" height="560"></canvas>
+  <div class="hud">
+    <button onclick="resetGame()">重开</button>
+    <div class="muted" id="status">规则：开球后先合法进球决定组别（全色1-7/花色9-15）。清完本组后进8号球获胜。</div>
+  </div>
+</div>
+<script>
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+const W=cv.width,H=cv.height;
+const table={x:70,y:70,w:840,h:420};
+const R=11.5, FRICTION=0.992, BOUNCE=0.98;
+const pockets=[
+  {x:table.x,y:table.y},{x:table.x+table.w/2,y:table.y},{x:table.x+table.w,y:table.y},
+  {x:table.x,y:table.y+table.h},{x:table.x+table.w/2,y:table.y+table.h},{x:table.x+table.w,y:table.y+table.h}
+];
+const pocketR=20;
+
+let balls=[], cueBall;
+let aiming=false, ax=0, ay=0;
+let group=null; // 'solid' | 'stripe' | null(open)
+let turn='player';
+let shotActive=false;
+let shotPotted=[];
+let firstHitId=null;
+let gameOver=false;
+
+const COLORS={
+  1:'#facc15',2:'#2563eb',3:'#ef4444',4:'#a855f7',5:'#f97316',6:'#22c55e',7:'#7c2d12',8:'#111827',
+  9:'#facc15',10:'#2563eb',11:'#ef4444',12:'#a855f7',13:'#f97316',14:'#22c55e',15:'#7c2d12'
+};
+
+function mkBall(id,x,y){
+  return {id,x,y,vx:0,vy:0,alive:true};
+}
+
+function setText(id,t){document.getElementById(id).textContent=t;}
+function updatePills(){
+  const g = group ? (group==='solid'?'全色(1-7)':'花色(9-15)') : '未定组（Open）';
+  setText('groupPill','组别：'+g);
+  setText('turnPill','当前：你的回合');
+}
+
+function remaining(type){
+  return balls.filter(b=>b.alive && ((type==='solid'&&b.id>=1&&b.id<=7)||(type==='stripe'&&b.id>=9&&b.id<=15))).length;
+}
+
+function resetGame(){
+  gameOver=false; group=null; turn='player'; shotActive=false; shotPotted=[]; firstHitId=null;
+
+  cueBall = mkBall(0, table.x + table.w*0.24, table.y + table.h/2);
+  balls=[cueBall];
+
+  // 8球三角架（15颗）
+  const rackX = table.x + table.w*0.72;
+  const rackY = table.y + table.h/2;
+  const ids=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+  let k=0;
+  for(let row=0; row<5; row++){
+    for(let col=0; col<=row; col++){
+      const x = rackX + row*(R*2*0.88);
+      const y = rackY - row*R + col*R*2;
+      balls.push(mkBall(ids[k++],x,y));
+    }
+  }
+
+  setText('status','规则：开球后先合法进球决定组别（全色1-7/花色9-15）。清完本组后进8号球获胜。');
+  updatePills();
+}
+
+function allStopped(){return balls.every(b=>!b.alive || (Math.abs(b.vx)<0.03 && Math.abs(b.vy)<0.03));}
+
+cv.addEventListener('mousedown',e=>{
+  if(gameOver) return;
+  const p=pos(e), d=Math.hypot(p.x-cueBall.x,p.y-cueBall.y);
+  if(d<R+8 && allStopped()){aiming=true; ax=p.x; ay=p.y;}
+});
+cv.addEventListener('mousemove',e=>{if(aiming){const p=pos(e); ax=p.x; ay=p.y;}});
+cv.addEventListener('mouseup',e=>{
+  if(!aiming || gameOver) return;
+  aiming=false;
+  const p=pos(e);
+  const dx=cueBall.x-p.x, dy=cueBall.y-p.y;
+  const power=Math.min(17,Math.hypot(dx,dy)/6);
+  const ang=Math.atan2(dy,dx);
+  cueBall.vx=Math.cos(ang)*power;
+  cueBall.vy=Math.sin(ang)*power;
+  startShot();
+});
+function pos(e){const r=cv.getBoundingClientRect();return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};}
+
+function startShot(){ shotActive=true; shotPotted=[]; firstHitId=null; }
+
+function isOwnBall(id){
+  if(group===null) return (id>=1&&id<=7)||(id>=9&&id<=15);
+  if(group==='solid') return id>=1&&id<=7;
+  return id>=9&&id<=15;
+}
+
+function canPot8(){ return group && remaining(group)===0; }
+
+function endShot(){
+  if(!shotActive) return;
+  shotActive=false;
+
+  let foul=false;
+
+  // first contact foul
+  if(firstHitId===null) foul=true;
+  else if(group){
+    if(canPot8()){
+      if(firstHitId!==8) foul=true;
+    }else{
+      if(!isOwnBall(firstHitId)) foul=true;
+    }
+  }
+
+  // cue scratch foul
+  if(shotPotted.includes(0)) foul=true;
+
+  // assign group in open table by first legally potted colored ball
+  if(group===null){
+    const solids=shotPotted.filter(id=>id>=1&&id<=7).length;
+    const stripes=shotPotted.filter(id=>id>=9&&id<=15).length;
+    if(solids>0 && stripes===0) group='solid';
+    else if(stripes>0 && solids===0) group='stripe';
+  }
+
+  // 8-ball logic
+  if(shotPotted.includes(8)){
+    if(canPot8() && !foul){
+      gameOver=true;
+      setText('status','🎉 你赢了！8号球合法入袋。');
+      updatePills();
+      return;
+    }else{
+      gameOver=true;
+      setText('status','💥 你输了！8号球犯规入袋。');
+      updatePills();
+      return;
+    }
+  }
+
+  // keep turn if legally pocket own ball
+  let keep=false;
+  if(!foul){
+    if(group===null){
+      keep = shotPotted.some(id=>id>=1&&id<=15);
+    }else{
+      keep = shotPotted.some(id=>isOwnBall(id));
+    }
+  }
+
+  if(foul){
+    // ball-in-hand (简化：白球回开球线)
+    cueBall.x=table.x+table.w*0.24; cueBall.y=table.y+table.h/2; cueBall.vx=cueBall.vy=0;
+    setText('status','⚠️ 犯规：白球自由球位（已回开球线）。继续练习下一杆。');
+  }else if(keep){
+    setText('status','✅ 合法进球，继续你的回合。');
+  }else{
+    setText('status','— 未进本组球，本回合结束（练习模式继续你打）。');
+  }
+
+  updatePills();
+}
+
+function physics(){
+  for(const b of balls){
+    if(!b.alive) continue;
+    b.x+=b.vx; b.y+=b.vy;
+    b.vx*=FRICTION; b.vy*=FRICTION;
+    if(Math.abs(b.vx)<0.01) b.vx=0;
+    if(Math.abs(b.vy)<0.01) b.vy=0;
+
+    if(b.x-R<table.x){b.x=table.x+R; b.vx=Math.abs(b.vx)*BOUNCE;}
+    if(b.x+R>table.x+table.w){b.x=table.x+table.w-R; b.vx=-Math.abs(b.vx)*BOUNCE;}
+    if(b.y-R<table.y){b.y=table.y+R; b.vy=Math.abs(b.vy)*BOUNCE;}
+    if(b.y+R>table.y+table.h){b.y=table.y+table.h-R; b.vy=-Math.abs(b.vy)*BOUNCE;}
+
+    for(const p of pockets){
+      if(Math.hypot(b.x-p.x,b.y-p.y)<pocketR){
+        if(b.alive){
+          b.alive=false; b.vx=b.vy=0;
+          shotPotted.push(b.id);
+        }
+      }
+    }
+  }
+
+  // collisions
+  for(let i=0;i<balls.length;i++) for(let j=i+1;j<balls.length;j++){
+    const a=balls[i], b=balls[j]; if(!a.alive||!b.alive) continue;
+    const dx=b.x-a.x, dy=b.y-a.y, dist=Math.hypot(dx,dy), min=R*2;
+    if(dist>0 && dist<min){
+      const nx=dx/dist, ny=dy/dist;
+      const overlap=min-dist;
+      a.x-=nx*overlap/2; a.y-=ny*overlap/2;
+      b.x+=nx*overlap/2; b.y+=ny*overlap/2;
+
+      const dvx=b.vx-a.vx, dvy=b.vy-a.vy;
+      const rel=dvx*nx + dvy*ny;
+      if(rel<0){
+        const imp=-1.8*rel/2;
+        a.vx-=imp*nx; a.vy-=imp*ny;
+        b.vx+=imp*nx; b.vy+=imp*ny;
+      }
+
+      // first contact by cue
+      if(shotActive && firstHitId===null){
+        if(a.id===0 && b.id!==0) firstHitId=b.id;
+        else if(b.id===0 && a.id!==0) firstHitId=a.id;
+      }
+    }
+  }
+
+  // cue respawn if scratched during motion
+  if(!cueBall.alive){ cueBall.alive=true; cueBall.x=table.x+table.w*0.24; cueBall.y=table.y+table.h/2; cueBall.vx=cueBall.vy=0; }
+
+  if(shotActive && allStopped()) endShot();
+}
+
+function drawTable(){
+  const felt=ctx.createLinearGradient(table.x,table.y,table.x,table.y+table.h);
+  felt.addColorStop(0,'#1f7a3d'); felt.addColorStop(1,'#14532d');
+  ctx.fillStyle=felt; ctx.fillRect(table.x,table.y,table.w,table.h);
+  ctx.strokeStyle='rgba(0,0,0,.35)'; ctx.lineWidth=8; ctx.strokeRect(table.x+2,table.y+2,table.w-4,table.h-4);
+  ctx.fillStyle='rgba(255,255,255,.65)';
+  for(let i=1;i<=7;i++){ const x=table.x+(table.w/8)*i; ctx.fillRect(x-2,table.y-4,4,8); ctx.fillRect(x-2,table.y+table.h-4,4,8); }
+  for(const p of pockets){
+    const g=ctx.createRadialGradient(p.x,p.y,2,p.x,p.y,pocketR); g.addColorStop(0,'#000'); g.addColorStop(1,'#111827');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(p.x,p.y,pocketR,0,Math.PI*2); ctx.fill();
+  }
+}
+
+function drawBall(b){
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,.25)';
+  ctx.beginPath(); ctx.ellipse(b.x+4,b.y+5,R*0.95,R*0.75,0,0,Math.PI*2); ctx.fill();
+
+  // base
+  const c = b.id===0 ? '#ffffff' : COLORS[b.id] || '#94a3b8';
+  const g=ctx.createRadialGradient(b.x-4,b.y-4,3,b.x,b.y,R);
+  g.addColorStop(0,'#ffffff'); g.addColorStop(0.18,c); g.addColorStop(1,'#111827');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(b.x,b.y,R,0,Math.PI*2); ctx.fill();
+
+  // stripe balls 9-15
+  if(b.id>=9 && b.id<=15){
+    ctx.save();
+    ctx.beginPath(); ctx.arc(b.x,b.y,R-0.3,0,Math.PI*2); ctx.clip();
+    ctx.fillStyle='rgba(255,255,255,.92)';
+    ctx.fillRect(b.x-R, b.y-5, R*2, 10);
+    ctx.restore();
+  }
+
+  // number circle
+  if(b.id!==0){
+    ctx.fillStyle='rgba(255,255,255,.92)';
+    ctx.beginPath(); ctx.arc(b.x,b.y,4.8,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#111827'; ctx.font='bold 7px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(String(b.id),b.x,b.y+0.2);
+  }
+
+  // rim + gloss
+  ctx.strokeStyle='rgba(0,0,0,.45)'; ctx.lineWidth=1.2; ctx.beginPath(); ctx.arc(b.x,b.y,R,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.65)'; ctx.beginPath(); ctx.arc(b.x-4,b.y-5,3.2,0,Math.PI*2); ctx.fill();
+}
+
+function drawAim(){
+  if(!aiming || !allStopped() || gameOver) return;
+  const dx=cueBall.x-ax, dy=cueBall.y-ay;
+  const len=Math.hypot(dx,dy); if(len<2) return;
+  const nx=dx/len, ny=dy/len;
+
+  ctx.setLineDash([8,6]); ctx.strokeStyle='rgba(255,255,255,.55)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(cueBall.x,cueBall.y); ctx.lineTo(cueBall.x + nx*Math.min(220,len*2), cueBall.y + ny*Math.min(220,len*2)); ctx.stroke();
+
+  ctx.setLineDash([4,5]); ctx.strokeStyle='rgba(255,255,255,.8)';
+  ctx.beginPath(); ctx.moveTo(cueBall.x,cueBall.y); ctx.lineTo(cueBall.x - nx*340, cueBall.y - ny*340); ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawTable();
+  drawAim();
+  for(const b of balls){ if(b.alive) drawBall(b); }
+
+  if(gameOver){
+    ctx.fillStyle='rgba(0,0,0,.45)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff'; ctx.font='bold 50px sans-serif'; ctx.textAlign='center';
+    const win = document.getElementById('status').textContent.includes('你赢了');
+    ctx.fillText(win?'你赢了！':'犯规失败',W/2,H/2);
+  }
+}
+
+function loop(){ physics(); draw(); requestAnimationFrame(loop); }
+resetGame(); loop();
+</script>
+</body>
+</html>
